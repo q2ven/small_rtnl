@@ -1039,6 +1039,11 @@ int drm_gem_change_handle_ioctl(struct drm_device *dev, void *data,
 		goto out;
 	}
 
+	if ((int)args->new_handle < 0) {
+		ret = -EINVAL;
+		goto out;
+	}
+
 	mutex_lock(&file_priv->prime.lock);
 
 	spin_lock(&file_priv->table_lock);
