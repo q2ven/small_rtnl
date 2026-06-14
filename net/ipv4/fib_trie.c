@@ -1811,191 +1811,6 @@ found:
 	return n;
 }
 
-static void fib_trie_free(struct fib_table *tb)
-{
-	struct trie *t = (struct trie *)tb->tb_data;
-	struct key_vector *pn = t->kv;
-	unsigned long cindex = 1;
-	struct hlist_node *tmp;
-	struct fib_alias *fa;
-
-	/* walk trie in reverse order and free everything */
-	for (;;) {
-		struct key_vector *n;
-
-		if (!(cindex--)) {
-			t_key pkey = pn->key;
-
-			if (IS_TRIE(pn))
-				break;
-
-			n = pn;
-			pn = node_parent(pn);
-
-			/* drop emptied tnode */
-			put_child_root(pn, n->key, NULL);
-			node_free(n);
-
-			cindex = get_index(pkey, pn);
-
-			continue;
-		}
-
-		/* grab the next available node */
-		n = get_child(pn, cindex);
-		if (!n)
-			continue;
-
-		if (IS_TNODE(n)) {
-			/* record pn and cindex for leaf walking */
-			pn = n;
-			cindex = 1ul << n->bits;
-
-			continue;
-		}
-
-		hlist_for_each_entry_safe(fa, tmp, &n->leaf, fa_list) {
-			hlist_del_rcu(&fa->fa_list);
-			alias_free_mem_rcu(fa);
-		}
-
-		put_child_root(pn, n->key, NULL);
-		node_free(n);
-	}
-
-#ifdef CONFIG_IP_FIB_TRIE_STATS
-	free_percpu(t->stats);
-#endif
-	kfree(tb);
-}
-
-struct fib_table *fib_trie_unmerge(struct fib_table *oldtb)
-{
-	struct trie *ot = (struct trie *)oldtb->tb_data;
-	struct key_vector *l, *tp = ot->kv;
-	struct fib_table *local_tb;
-	struct fib_alias *fa;
-	struct trie *lt;
-	t_key key = 0;
-
-	if (oldtb->tb_data == oldtb->__data)
-		return oldtb;
-
-	local_tb = fib_trie_table(RT_TABLE_LOCAL, NULL);
-	if (!local_tb)
-		return NULL;
-
-	lt = (struct trie *)local_tb->tb_data;
-
-	while ((l = leaf_walk_rcu(&tp, key)) != NULL) {
-		struct key_vector *local_l = NULL, *local_tp;
-
-		hlist_for_each_entry(fa, &l->leaf, fa_list) {
-			struct fib_alias *new_fa;
-
-			if (local_tb->tb_id != fa->tb_id)
-				continue;
-
-			/* clone fa for new local table */
-			new_fa = kmem_cache_alloc(fn_alias_kmem, GFP_KERNEL);
-			if (!new_fa)
-				goto out;
-
-			memcpy(new_fa, fa, sizeof(*fa));
-
-			/* insert clone into table */
-			if (!local_l)
-				local_l = fib_find_node(lt, &local_tp, l->key);
-
-			if (fib_insert_alias(lt, local_tp, local_l, new_fa,
-					     NULL, l->key)) {
-				kmem_cache_free(fn_alias_kmem, new_fa);
-				goto out;
-			}
-		}
-
-		/* stop loop if key wrapped back to 0 */
-		key = l->key + 1;
-		if (key < l->key)
-			break;
-	}
-
-	return local_tb;
-out:
-	fib_trie_free(local_tb);
-
-	return NULL;
-}
-
-/* Caller must hold RTNL */
-void fib_table_flush_external(struct fib_table *tb)
-{
-	struct trie *t = (struct trie *)tb->tb_data;
-	struct key_vector *pn = t->kv;
-	unsigned long cindex = 1;
-	struct hlist_node *tmp;
-	struct fib_alias *fa;
-
-	/* walk trie in reverse order */
-	for (;;) {
-		unsigned char slen = 0;
-		struct key_vector *n;
-
-		if (!(cindex--)) {
-			t_key pkey = pn->key;
-
-			/* cannot resize the trie vector */
-			if (IS_TRIE(pn))
-				break;
-
-			/* update the suffix to address pulled leaves */
-			if (pn->slen > pn->pos)
-				update_suffix(pn);
-
-			/* resize completed node */
-			pn = resize(t, pn);
-			cindex = get_index(pkey, pn);
-
-			continue;
-		}
-
-		/* grab the next available node */
-		n = get_child(pn, cindex);
-		if (!n)
-			continue;
-
-		if (IS_TNODE(n)) {
-			/* record pn and cindex for leaf walking */
-			pn = n;
-			cindex = 1ul << n->bits;
-
-			continue;
-		}
-
-		hlist_for_each_entry_safe(fa, tmp, &n->leaf, fa_list) {
-			/* if alias was cloned to local then we just
-			 * need to remove the local copy from main
-			 */
-			if (tb->tb_id != fa->tb_id) {
-				hlist_del_rcu(&fa->fa_list);
-				alias_free_mem_rcu(fa);
-				continue;
-			}
-
-			/* record local slen */
-			slen = fa->fa_slen;
-		}
-
-		/* update leaf slen */
-		n->slen = slen;
-
-		if (hlist_empty(&n->leaf)) {
-			put_child_root(pn, n->key, NULL);
-			node_free(n);
-		}
-	}
-}
-
 /* Caller must hold RTNL. */
 int fib_table_flush(struct net *net, struct fib_table *tb, bool flush_all)
 {
@@ -2226,8 +2041,7 @@ static void __trie_free_rcu(struct rcu_head *head)
 #ifdef CONFIG_IP_FIB_TRIE_STATS
 	struct trie *t = (struct trie *)tb->tb_data;
 
-	if (tb->tb_data == tb->__data)
-		free_percpu(t->stats);
+	free_percpu(t->stats);
 #endif /* CONFIG_IP_FIB_TRIE_STATS */
 	kfree(tb);
 }
@@ -2379,25 +2193,17 @@ void __init fib_trie_init(void)
 					   0, SLAB_PANIC | SLAB_ACCOUNT, NULL);
 }
 
-struct fib_table *fib_trie_table(u32 id, struct fib_table *alias)
+struct fib_table *fib_trie_table(u32 id)
 {
 	struct fib_table *tb;
 	struct trie *t;
-	size_t sz = sizeof(*tb);
 
-	if (!alias)
-		sz += sizeof(struct trie);
-
-	tb = kzalloc(sz, GFP_KERNEL);
+	tb = kzalloc(sizeof(*tb) + sizeof(*t), GFP_KERNEL);
 	if (!tb)
 		return NULL;
 
 	tb->tb_id = id;
 	tb->tb_num_default = 0;
-	tb->tb_data = (alias ? alias->__data : tb->__data);
-
-	if (alias)
-		return tb;
 
 	t = (struct trie *) tb->tb_data;
 	t->kv[0].pos = KEYLENGTH;
