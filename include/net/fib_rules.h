@@ -206,9 +206,9 @@ int fib_rules_dump(struct net *net, struct notifier_block *nb, int family,
 unsigned int fib_rules_seq_read(const struct net *net, int family);
 
 int fib_newrule(struct net *net, struct sk_buff *skb, struct nlmsghdr *nlh,
-		struct netlink_ext_ack *extack, bool rtnl_held);
+		struct netlink_ext_ack *extack);
 int fib_delrule(struct net *net, struct sk_buff *skb, struct nlmsghdr *nlh,
-		struct netlink_ext_ack *extack, bool rtnl_held);
+		struct netlink_ext_ack *extack);
 
 INDIRECT_CALLABLE_DECLARE(int fib6_rule_match(struct fib_rule *rule,
 					    struct flowi *fl, int flags));

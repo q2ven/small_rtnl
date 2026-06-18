@@ -1496,11 +1496,11 @@ static int vrf_fib_rule(const struct net_device *dev, __u8 family, bool add_it)
 	nlmsg_end(skb, nlh);
 
 	if (add_it) {
-		err = fib_newrule(dev_net(dev), skb, nlh, NULL, true);
+		err = fib_newrule(dev_net(dev), skb, nlh, NULL);
 		if (err == -EEXIST)
 			err = 0;
 	} else {
-		err = fib_delrule(dev_net(dev), skb, nlh, NULL, true);
+		err = fib_delrule(dev_net(dev), skb, nlh, NULL);
 		if (err == -ENOENT)
 			err = 0;
 	}

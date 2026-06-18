@@ -873,7 +873,7 @@ static const struct nla_policy fib_rule_policy[FRA_MAX + 1] = {
 };
 
 int fib_newrule(struct net *net, struct sk_buff *skb, struct nlmsghdr *nlh,
-		struct netlink_ext_ack *extack, bool rtnl_held)
+		struct netlink_ext_ack *extack)
 {
 	struct fib_rule *rule = NULL, *r, *last = NULL;
 	int err = -EINVAL, unresolved = 0;
@@ -994,11 +994,11 @@ EXPORT_SYMBOL_GPL(fib_newrule);
 static int fib_nl_newrule(struct sk_buff *skb, struct nlmsghdr *nlh,
 			  struct netlink_ext_ack *extack)
 {
-	return fib_newrule(sock_net(skb->sk), skb, nlh, extack, false);
+	return fib_newrule(sock_net(skb->sk), skb, nlh, extack);
 }
 
 int fib_delrule(struct net *net, struct sk_buff *skb, struct nlmsghdr *nlh,
-		struct netlink_ext_ack *extack, bool rtnl_held)
+		struct netlink_ext_ack *extack)
 {
 	struct fib_rule *rule = NULL, *nlrule = NULL;
 	struct fib_rules_ops *ops = NULL;
@@ -1107,7 +1107,7 @@ EXPORT_SYMBOL_GPL(fib_delrule);
 static int fib_nl_delrule(struct sk_buff *skb, struct nlmsghdr *nlh,
 			  struct netlink_ext_ack *extack)
 {
-	return fib_delrule(sock_net(skb->sk), skb, nlh, extack, false);
+	return fib_delrule(sock_net(skb->sk), skb, nlh, extack);
 }
 
 static inline size_t fib_rule_nlmsg_size(struct fib_rules_ops *ops,
