@@ -2229,7 +2229,9 @@ struct net_device {
 	 *	part of the usual set specified in Space.c.
 	 */
 
-
+#ifdef CONFIG_DEBUG_NET_SMALL_RTNL
+	struct list_head	unreg_list_net;
+#endif
 	struct list_head	dev_list;
 	struct list_head	napi_list;
 	struct list_head	unreg_list;
@@ -3460,6 +3462,33 @@ bool unregister_netdevice_queued(const struct net_device *dev);
 static inline void unregister_netdevice(struct net_device *dev)
 {
 	unregister_netdevice_queue(dev, NULL);
+}
+
+static inline void unregister_netdevice_queue_net(struct net *net,
+						  struct net_device *dev,
+						  struct list_head *head)
+{
+	netdev_lock(dev);
+
+	if (net_eq(dev_net(dev), net)) {
+		netdev_unlock(dev);
+		unregister_netdevice_queue(dev, head);
+		return;
+	}
+
+	net = dev_net(dev);
+
+	spin_lock(&net->rtnl_unreg_lock);
+
+	DEBUG_NET_WARN_ON_ONCE(!list_empty(&dev->unreg_list));
+	DEBUG_NET_WARN_ON_ONCE(!list_empty(&dev->unreg_list_net));
+	list_add(&dev->unreg_list_net, &net->rtnl_unreg_list);
+
+	spin_unlock(&net->rtnl_unreg_lock);
+
+	queue_work(system_dfl_wq, &net->rtnl_work);
+
+	netdev_unlock(dev);
 }
 
 int netdev_refcnt_read(const struct net_device *dev);

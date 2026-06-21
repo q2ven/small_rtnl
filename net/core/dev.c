@@ -12086,6 +12086,7 @@ struct net_device *alloc_netdev_mqs(int sizeof_priv, const char *name,
 
 	INIT_LIST_HEAD(&dev->napi_list);
 	INIT_LIST_HEAD(&dev->unreg_list);
+	INIT_LIST_HEAD(&dev->unreg_list_net);
 	INIT_LIST_HEAD(&dev->close_list);
 	INIT_LIST_HEAD(&dev->link_watch_list);
 	INIT_LIST_HEAD(&dev->adj_list.upper);
@@ -12655,6 +12656,22 @@ int __dev_change_net_namespace(struct net_device *dev, struct net *net,
 	dev_net_set(dev, net);
 	netdev_unlock(dev);
 	dev->ifindex = new_ifindex;
+
+	if (net_old > net) {
+		spin_lock(&net->rtnl_unreg_lock);
+		spin_lock(&net_old->rtnl_unreg_lock);
+	} else {
+		spin_lock(&net_old->rtnl_unreg_lock);
+		spin_lock(&net->rtnl_unreg_lock);
+	}
+
+	if (!list_empty(&dev->unreg_list_net)) {
+		list_del(&dev->unreg_list_net);
+		list_add_tail(&dev->unreg_list_net, &net->rtnl_unreg_list);
+	}
+
+	spin_unlock(&net_old->rtnl_unreg_lock);
+	spin_unlock(&net->rtnl_unreg_lock);
 
 	if (new_name[0]) {
 		/* Rename the netdev to prepared name */

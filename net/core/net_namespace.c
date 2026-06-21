@@ -402,8 +402,24 @@ static __net_init void preinit_net_sysctl(struct net *net)
 static void rtnl_work_func(struct work_struct *work)
 {
 	struct net *net = container_of(work, struct net, rtnl_work);
+	struct net_device *dev, *tmp;
+	LIST_HEAD(unreg_list_net);
+	LIST_HEAD(unreg_list);
 
 	rtnl_net_lock(net);
+
+	spin_lock(&net->rtnl_unreg_lock);
+	list_splice_init(&net->rtnl_unreg_list, &unreg_list_net);
+	spin_unlock(&net->rtnl_unreg_lock);
+
+	list_for_each_entry_safe(dev, tmp, &unreg_list_net, unreg_list_net) {
+		list_del(&dev->unreg_list_net);
+		list_add(&dev->unreg_list, &unreg_list);
+	}
+
+	if (!list_empty(&unreg_list))
+		unregister_netdevice_many(&unreg_list);
+
 	rtnl_net_unlock(net);
 }
 #endif
@@ -433,6 +449,8 @@ static __net_init int preinit_net(struct net *net, struct user_namespace *user_n
 	mutex_init(&net->rtnl_mutex);
 	lock_set_cmp_fn(&net->rtnl_mutex, rtnl_net_lock_cmp_fn, NULL);
 	INIT_WORK(&net->rtnl_work, rtnl_work_func);
+	INIT_LIST_HEAD(&net->rtnl_unreg_list);
+	spin_lock_init(&net->rtnl_unreg_lock);
 #endif
 
 	INIT_LIST_HEAD(&net->ptype_all);
