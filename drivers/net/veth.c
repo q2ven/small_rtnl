@@ -71,12 +71,18 @@ struct veth_rq {
 	struct page_pool	*page_pool;
 };
 
+struct veth_del_cb {
+	struct mutex		lock;
+	refcount_t		ref;
+};
+
 struct veth_priv {
 	struct net_device __rcu	*peer;
 	atomic64_t		dropped;
 	struct bpf_prog		*_xdp_prog;
 	struct veth_rq		*rq;
 	unsigned int		requested_headroom;
+	struct veth_del_cb	*del_cb;
 };
 
 struct veth_xdp_tx_bq {
@@ -1425,6 +1431,14 @@ static int veth_close(struct net_device *dev)
 	return 0;
 }
 
+static void veth_uninit(struct net_device *dev)
+{
+	struct veth_priv *priv = netdev_priv(dev);
+
+	if (refcount_dec_and_test(&priv->del_cb->ref))
+		kfree(priv->del_cb);
+}
+
 static int is_valid_veth_mtu(int mtu)
 {
 	return mtu >= ETH_MIN_MTU && mtu <= ETH_MAX_MTU;
@@ -1702,6 +1716,7 @@ static const struct net_device_ops veth_netdev_ops = {
 	.ndo_init            = veth_dev_init,
 	.ndo_open            = veth_open,
 	.ndo_stop            = veth_close,
+	.ndo_uninit          = veth_uninit,
 	.ndo_start_xmit      = veth_xmit,
 	.ndo_get_stats64     = veth_get_stats64,
 	.ndo_set_rx_mode     = veth_set_multicast_list,
@@ -1815,6 +1830,7 @@ static int veth_newlink(struct net_device *dev,
 	struct net *peer_net = rtnl_newlink_peer_net(params);
 	struct nlattr **data = params->data;
 	struct nlattr **tb = params->tb;
+	struct veth_del_cb *del_cb;
 	int err;
 	struct net_device *peer;
 	struct veth_priv *priv;
@@ -1845,10 +1861,16 @@ static int veth_newlink(struct net_device *dev,
 		name_assign_type = NET_NAME_ENUM;
 	}
 
+	del_cb = kmalloc(sizeof(*del_cb), GFP_KERNEL);
+	if (!del_cb)
+		return -ENOMEM;
+
 	peer = rtnl_create_link(peer_net, ifname, name_assign_type,
 				&veth_link_ops, tbp, extack);
-	if (IS_ERR(peer))
-		return PTR_ERR(peer);
+	if (IS_ERR(peer)) {
+		err = PTR_ERR(peer);
+		goto err_create_link;
+	}
 
 	if (!ifmp || !tbp[IFLA_ADDRESS])
 		eth_hw_addr_random(peer);
@@ -1914,6 +1936,14 @@ static int veth_newlink(struct net_device *dev,
 	veth_set_xdp_features(dev);
 	veth_set_xdp_features(peer);
 
+	mutex_init(&del_cb->lock);
+	refcount_set(&del_cb->ref, 2);
+
+	priv = netdev_priv(dev);
+	priv->del_cb = del_cb;
+	priv = netdev_priv(peer);
+	priv->del_cb = del_cb;
+
 	return 0;
 
 err_queues:
@@ -1922,6 +1952,8 @@ err_register_dev:
 	/* nothing to do */
 err_configure_peer:
 	unregister_netdevice(peer);
+err_create_link:
+	kfree(del_cb);
 	return err;
 
 err_register_peer:
@@ -1931,10 +1963,11 @@ err_register_peer:
 
 static void veth_dellink(struct net_device *dev, struct list_head *head)
 {
-	struct veth_priv *priv;
+	struct veth_priv *priv = netdev_priv(dev);
 	struct net_device *peer;
 
-	priv = netdev_priv(dev);
+	mutex_lock(&priv->del_cb->lock);
+
 	peer = rtnl_dereference(priv->peer);
 
 	/* Note : dellink() is called from default_device_exit_batch(),
@@ -1947,8 +1980,11 @@ static void veth_dellink(struct net_device *dev, struct list_head *head)
 	if (peer) {
 		priv = netdev_priv(peer);
 		RCU_INIT_POINTER(priv->peer, NULL);
-		unregister_netdevice_queue(peer, head);
+		unregister_netdevice_queue_net(dev_net(dev), peer, head);
 	}
+
+	mutex_unlock(&priv->del_cb->lock);
+
 }
 
 static const struct nla_policy veth_policy[VETH_INFO_MAX + 1] = {
